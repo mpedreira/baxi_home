@@ -1,0 +1,13 @@
+{
+  "domain": "baxi_home",
+  "name": "Baxi Home",
+  "codeowners": [
+    "@msvisser"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/msvisser/remeha_home",
+  "integration_type": "device",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/msvisser/remeha_home/issues",
+  "version": "0.0.0"
+}
