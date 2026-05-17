@@ -107,6 +107,11 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         self._attr_unique_id = "_".join([DOMAIN, self.climate_zone_id])
 
     @property
+    def available(self) -> bool:
+        """Return True only when the coordinator has data for this zone."""
+        return super().available and self.coordinator.get_by_id(self.climate_zone_id) is not None
+
+    @property
     def _data(self) -> dict:
         """Return the climate zone information from the coordinator."""
         return self.coordinator.get_by_id(self.climate_zone_id)

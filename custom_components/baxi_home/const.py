@@ -1,5 +1,11 @@
 """Constants for the Remeha Home integration."""
 
+# Number of consecutive transient errors before marking entities unavailable.
+# At the default 60 s poll interval this equals ~5 minutes of tolerance.
+MAX_CONSECUTIVE_ERRORS = 5
+# Emit a WARNING log at this many consecutive errors (before reaching MAX).
+ERROR_WARNING_THRESHOLD = 3
+
 from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorDeviceClass,

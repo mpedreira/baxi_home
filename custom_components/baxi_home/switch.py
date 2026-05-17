@@ -64,6 +64,11 @@ class RemehaHomeSwitch(CoordinatorEntity, SwitchEntity):
         )
 
     @property
+    def available(self) -> bool:
+        """Return True only when the coordinator has data for this zone."""
+        return super().available and self.coordinator.get_by_id(self.climate_zone_id) is not None
+
+    @property
     def _data(self):
         """Return the climate zone data for this switch."""
         return self.coordinator.get_by_id(self.climate_zone_id)

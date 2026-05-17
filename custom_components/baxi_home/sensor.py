@@ -76,6 +76,11 @@ class RemehaHomeSensor(CoordinatorEntity, SensorEntity):
         self._attr_unique_id = "_".join([DOMAIN, self.item_id, entity_description.key])
 
     @property
+    def available(self) -> bool:
+        """Return True only when the coordinator has data for this item."""
+        return super().available and self.coordinator.get_by_id(self.item_id) is not None
+
+    @property
     def _data(self):
         """Return the appliance data for this sensor."""
         return self.coordinator.get_by_id(self.item_id)

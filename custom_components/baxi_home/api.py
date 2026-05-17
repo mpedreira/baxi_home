@@ -9,7 +9,7 @@ import secrets
 import urllib
 
 import asyncio
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 
 from homeassistant.helpers.config_entry_oauth2_flow import (
     AbstractOAuth2Implementation,
@@ -41,6 +41,7 @@ class RemehaHomeAPI:
 
     async def _async_api_request(self, method: str, path: str, **kwargs):
         headers = kwargs.pop("headers", {})
+        kwargs.setdefault("timeout", ClientTimeout(total=30))
         return await self._oauth_session.async_request(
             method,
             "https://api.bdrthermea.net/Mobile/api" + path,
