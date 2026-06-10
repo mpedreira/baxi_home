@@ -87,8 +87,8 @@ class RemehaHomeBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return True only when the coordinator has data for this item."""
-        return super().available and self.coordinator.get_by_id(self.item_id) is not None
+        """Return True only when the coordinator has data and the appliance is online."""
+        return super().available and self.coordinator.is_online(self.item_id)
 
     @property
     def _data(self):

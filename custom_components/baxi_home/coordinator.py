@@ -167,6 +167,18 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
         for appliance in data["appliances"]:
             appliance_id = appliance["applianceId"]
+            appliance_online = (
+                appliance.get("applianceOnline", True)
+                and appliance.get("applianceConnectionStatus", "Connected") == "Connected"
+            )
+            if not appliance_online:
+                _LOGGER.warning(
+                    "Appliance %s is offline (applianceOnline=%s, connectionStatus=%s)",
+                    appliance_id,
+                    appliance.get("applianceOnline"),
+                    appliance.get("applianceConnectionStatus"),
+                )
+            appliance["_applianceOnline"] = appliance_online
             self.items[appliance_id] = appliance
 
             # Fetch appliance technical info once per appliance lifetime.
@@ -267,6 +279,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
                     }
                 )
 
+                climate_zone["_applianceOnline"] = appliance_online
                 self.items[climate_zone_id] = climate_zone
                 self.device_info[climate_zone_id] = DeviceInfo(
                     identifiers={(DOMAIN, climate_zone_id)},
@@ -280,6 +293,7 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
 
             for hot_water_zone in appliance["hotWaterZones"]:
                 hot_water_zone_id = hot_water_zone["hotWaterZoneId"]
+                hot_water_zone["_applianceOnline"] = appliance_online
                 self.items[hot_water_zone_id] = hot_water_zone
                 self.device_info[hot_water_zone_id] = DeviceInfo(
                     identifiers={(DOMAIN, hot_water_zone_id)},
@@ -300,6 +314,13 @@ class RemehaHomeUpdateCoordinator(DataUpdateCoordinator):
     def get_device_info(self, item_id: str):
         """Return device info for the item with the specified id."""
         return self.device_info.get(item_id)
+
+    def is_online(self, item_id: str) -> bool:
+        """Return True if the item exists and its parent appliance is online."""
+        item = self.items.get(item_id)
+        if item is None:
+            return False
+        return item.get("_applianceOnline", True)
 
 
 def _empty_consumption() -> dict:

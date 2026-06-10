@@ -65,8 +65,8 @@ class RemehaHomeSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def available(self) -> bool:
-        """Return True only when the coordinator has data for this zone."""
-        return super().available and self.coordinator.get_by_id(self.climate_zone_id) is not None
+        """Return True only when the coordinator has data and the appliance is online."""
+        return super().available and self.coordinator.is_online(self.climate_zone_id)
 
     @property
     def _data(self):

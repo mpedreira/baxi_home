@@ -1,7 +1,8 @@
 """Platform for Remeha Home climate integration."""
 
 from __future__ import annotations
-from typing import Any
+from typing import Any, Callable, Coroutine
+import asyncio
 import logging
 
 from homeassistant.components.climate import (
@@ -18,11 +19,14 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientResponseError
 
 from .api import RemehaHomeAPI
 from .const import DOMAIN
 from .coordinator import RemehaHomeUpdateCoordinator
+
+_RETRY_ATTEMPTS = 3
+_RETRY_BASE_DELAY = 1.0  # seconds; doubles on each retry (1s, 2s)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,10 +110,58 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
 
         self._attr_unique_id = "_".join([DOMAIN, self.climate_zone_id])
 
+    async def _async_call_with_retry(
+        self, coro_factory: Callable[[], Coroutine]
+    ) -> None:
+        """Call an API coroutine with automatic retries on transient errors.
+
+        ``coro_factory`` must be a zero-argument callable that returns a fresh
+        coroutine on every call (coroutines cannot be awaited more than once).
+        Raises ``HomeAssistantError`` if all attempts fail.
+        """
+        last_exc: Exception | None = None
+        delay = _RETRY_BASE_DELAY
+        for attempt in range(1, _RETRY_ATTEMPTS + 1):
+            try:
+                await coro_factory()
+                return
+            except (ClientError, asyncio.TimeoutError, OSError) as err:
+                # 4xx errors (except 424) are client-side faults; retrying won't help.
+                # 424 "Failed Dependency" means the backend couldn't reach the device
+                # hardware — it is transient and should be retried.
+                if (
+                    isinstance(err, ClientResponseError)
+                    and err.status < 500
+                    and err.status != 424
+                ):
+                    raise HomeAssistantError(
+                        f"Error en la API de Baxi ({err.status}): {err.message}"
+                    ) from err
+                last_exc = err
+                if attempt < _RETRY_ATTEMPTS:
+                    _LOGGER.warning(
+                        "Baxi API call failed (attempt %d/%d), retrying in %.0fs: %s",
+                        attempt,
+                        _RETRY_ATTEMPTS,
+                        delay,
+                        err,
+                    )
+                    await asyncio.sleep(delay)
+                    delay *= 2
+                else:
+                    _LOGGER.error(
+                        "Baxi API call failed after %d attempts: %s",
+                        _RETRY_ATTEMPTS,
+                        err,
+                    )
+        raise HomeAssistantError(
+            f"Error al conectar con la API de Baxi tras {_RETRY_ATTEMPTS} intentos: {last_exc}"
+        ) from last_exc
+
     @property
     def available(self) -> bool:
-        """Return True only when the coordinator has data for this zone."""
-        return super().available and self.coordinator.get_by_id(self.climate_zone_id) is not None
+        """Return True only when the coordinator has data and the appliance is online."""
+        return super().available and self.coordinator.is_online(self.climate_zone_id)
 
     @property
     def _data(self) -> dict:
@@ -183,19 +235,18 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         """Set new target temperature."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
             _LOGGER.debug("Setting temperature to %f", temperature)
-            try:
-                if self.hvac_mode == HVACMode.AUTO:
-                    await self.api.async_set_temporary_override(
+            if self.hvac_mode == HVACMode.OFF:
+                return
+            if self.hvac_mode == HVACMode.AUTO:
+                await self._async_call_with_retry(
+                    lambda: self.api.async_set_temporary_override(
                         self.climate_zone_id, temperature
                     )
-                elif self.hvac_mode == HVACMode.HEAT:
-                    await self.api.async_set_manual(self.climate_zone_id, temperature)
-                elif self.hvac_mode == HVACMode.OFF:
-                    return
-            except ClientError as err:
-                raise HomeAssistantError(
-                    f"Error al conectar con la API de Baxi: {err}"
-                ) from err
+                )
+            elif self.hvac_mode == HVACMode.HEAT:
+                await self._async_call_with_retry(
+                    lambda: self.api.async_set_manual(self.climate_zone_id, temperature)
+                )
 
             await self.coordinator.async_request_refresh()
 
@@ -203,28 +254,35 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         """Set new operation mode."""
         _LOGGER.debug("Setting operation mode to %s", hvac_mode)
 
-        # Temporarily override the coordinator state until the next poll
+        # Optimistic update — save previous value so we can revert on failure
+        previous_zone_mode = self._data["zoneMode"]
         self._data["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE.get(hvac_mode)
         self.async_write_ha_state()
 
+        if hvac_mode == HVACMode.AUTO:
+            heating_program = self._data["activeHeatingClimateTimeProgramNumber"]
+            coro_factory = lambda: self.api.async_set_schedule(
+                self.climate_zone_id, heating_program
+            )
+        elif hvac_mode == HVACMode.HEAT:
+            setpoint = self._data["setPoint"]
+            coro_factory = lambda: self.api.async_set_manual(
+                self.climate_zone_id, setpoint
+            )
+        elif hvac_mode == HVACMode.OFF:
+            coro_factory = lambda: self.api.async_set_off(self.climate_zone_id)
+        else:
+            self._data["zoneMode"] = previous_zone_mode
+            self.async_write_ha_state()
+            raise NotImplementedError()
+
         try:
-            if hvac_mode == HVACMode.AUTO:
-                await self.api.async_set_schedule(
-                    self.climate_zone_id,
-                    self._data["activeHeatingClimateTimeProgramNumber"],
-                )
-            elif hvac_mode == HVACMode.HEAT:
-                await self.api.async_set_manual(
-                    self.climate_zone_id, self._data["setPoint"]
-                )
-            elif hvac_mode == HVACMode.OFF:
-                await self.api.async_set_off(self.climate_zone_id)
-            else:
-                raise NotImplementedError()
-        except ClientError as err:
-            raise HomeAssistantError(
-                f"Error al conectar con la API de Baxi: {err}"
-            ) from err
+            await self._async_call_with_retry(coro_factory)
+        except HomeAssistantError:
+            # Revert optimistic state so the UI shows the real (unchanged) mode
+            self._data["zoneMode"] = previous_zone_mode
+            self.async_write_ha_state()
+            raise
 
         await self.coordinator.async_request_refresh()
 
@@ -239,21 +297,30 @@ class RemehaHomeClimateEntity(CoordinatorEntity, ClimateEntity):
         target_preset = PRESET_MODE_TO_PRESET_INDEX[preset_mode]
         previous_hvac_mode = self.hvac_mode
 
+        # Optimistic update — save previous values so we can revert on failure
+        previous_zone_mode = self._data["zoneMode"]
+        previous_program = self._data["activeHeatingClimateTimeProgramNumber"]
         self._data["zoneMode"] = HVAC_MODE_TO_REMEHA_MODE.get(HVACMode.AUTO)
         self._data["activeHeatingClimateTimeProgramNumber"] = target_preset
         self.async_write_ha_state()
 
         try:
             # Switch the selected heating time program
-            await self.api.async_activate_heating_time_program(
-                self.climate_zone_id, target_preset
+            await self._async_call_with_retry(
+                lambda: self.api.async_activate_heating_time_program(
+                    self.climate_zone_id, target_preset
+                )
             )
             # Automatically make sure the mode is set to schedule
             if previous_hvac_mode != HVACMode.AUTO:
-                await self.api.async_set_schedule(self.climate_zone_id, target_preset)
-        except ClientError as err:
-            raise HomeAssistantError(
-                f"Error al conectar con la API de Baxi: {err}"
-            ) from err
+                await self._async_call_with_retry(
+                    lambda: self.api.async_set_schedule(self.climate_zone_id, target_preset)
+                )
+        except HomeAssistantError:
+            # Revert optimistic state so the UI shows the real (unchanged) values
+            self._data["zoneMode"] = previous_zone_mode
+            self._data["activeHeatingClimateTimeProgramNumber"] = previous_program
+            self.async_write_ha_state()
+            raise
 
         await self.coordinator.async_request_refresh()
